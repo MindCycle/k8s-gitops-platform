@@ -1,0 +1,45 @@
+# Prometheus, Alertmanager and Grafana, sized for a laptop.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: platform
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 96.7.0
+    helm:
+      valuesObject:
+        prometheus:
+          prometheusSpec:
+            retention: 2d
+            resources:
+              requests: { cpu: 100m, memory: 400Mi }
+        alertmanager:
+          alertmanagerSpec:
+            resources:
+              requests: { cpu: 10m, memory: 32Mi }
+        grafana:
+          admin:
+            existingSecret: grafana-admin # created by scripts/up.sh with a random password
+            userKey: admin-user
+            passwordKey: admin-password
+        # kind's control plane components don't expose these endpoints.
+        kubeEtcd: { enabled: false }
+        kubeControllerManager: { enabled: false }
+        kubeScheduler: { enabled: false }
+        kubeProxy: { enabled: false }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

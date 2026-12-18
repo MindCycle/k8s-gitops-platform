@@ -1,0 +1,35 @@
+# The signed image published by MindCycle/secure-delivery-pipeline's release workflow.
+# Pinned by digest, so what runs is exactly what was signed.
+image:
+  repository: ghcr.io/mindcycle/secure-delivery-pipeline
+  tag: "1.0.0"
+  digest: sha256:0c0eea748e518ab3ce81041040738f71b50fa384e99bbda84b12b08b33285eab
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+service:
+  port: 80
+
+# The chiseled .NET image runs as this non-root user.
+runAsUser: 1654

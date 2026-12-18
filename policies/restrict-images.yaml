@@ -1,0 +1,40 @@
+# Built-in Kubernetes ValidatingAdmissionPolicy (CEL, no Kyverno needed):
+# workload pods may only use images from ghcr.io/mindcycle/ with a version tag or a
+# digest; no ":latest" and no missing tag.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-images
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image)
+        + (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+        + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : [])
+  validations:
+    - expression: variables.images.all(i, i.startsWith('ghcr.io/mindcycle/'))
+      message: "Images must come from ghcr.io/mindcycle/."
+    - expression: >-
+        variables.images.all(i, i.contains('@sha256:')
+          || (i.split('/')[i.split('/').size() - 1].contains(':') && !i.endsWith(':latest')))
+      message: "Use a version tag or a digest, not :latest or no tag."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-images
+spec:
+  policyName: restrict-images
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        workload-policy: enforce

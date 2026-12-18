@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v4.3.3
+  KUBECONFORM_VERSION: v0.8.0
+
+jobs:
+  lint:
+    name: Lint and schema-check manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform (checksum verified)
+        run: |
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL "$base/CHECKSUMS" | grep ' kubeconform-linux-amd64.tar.gz$' | sha256sum -c -
+          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo mv kubeconform /usr/local/bin/
+
+      - name: helm lint (dev and prod values)
+        run: |
+          helm lint charts/inventory-api -f charts/inventory-api/values-dev.yaml --strict
+          helm lint charts/inventory-api -f charts/inventory-api/values-prod.yaml --strict
+
+      - name: Schema-check rendered charts, policies and Argo CD manifests
+        run: |
+          mkdir -p rendered
+          for env in dev prod; do
+            helm template inventory charts/inventory-api -f "charts/inventory-api/values-$env.yaml" > "rendered/inventory-$env.yaml"
+          done
+          # Argo CD and other CRDs come from the community catalog; Kyverno's newest
+          # policy types aren't in it yet, so those are skipped rather than guessed.
+          kubeconform -strict -summary -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered/ policies/require-signed-images.yaml policies/restrict-images.yaml gitops/
+
+  e2e:
+    name: End-to-end on kind (Kyverno, policies, chart)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: e2e
+
+      - name: End-to-end checks
+        run: bash scripts/e2e.sh
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n inventory-dev describe pods || true
+          kubectl -n kyverno logs deploy/kyverno-admission-controller --tail=100 || true
+
+  gitops:
+    name: GitOps sync on kind (Argo CD)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: gitops
+
+      - name: Install Argo CD
+        run: |
+          helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
+            --version 10.20.12 -n argocd --create-namespace --wait --timeout 10m \
+            --set dex.enabled=false --set notifications.enabled=false
+
+      - name: Sync inventory-dev from this commit
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
+        run: |
+          kubectl apply -f gitops/bootstrap/projects.yaml
+          # Point the project and the app at the commit under test.
+          kubectl -n argocd patch appproject apps --type=json \
+            -p "[{\"op\":\"add\",\"path\":\"/spec/sourceRepos/-\",\"value\":\"$REPO_URL\"}]"
+          sed -e "s#targetRevision: main#targetRevision: $REVISION#" \
+              -e "s#repoURL: https://github.com/MindCycle/k8s-gitops-platform.git#repoURL: $REPO_URL#" \
+              gitops/apps/inventory-dev.yaml | kubectl apply -f -
+          kubectl -n argocd wait application/inventory-dev --for=jsonpath='{.status.sync.status}'=Synced --timeout=5m
+          kubectl -n argocd wait application/inventory-dev --for=jsonpath='{.status.health.status}'=Healthy --timeout=5m
+          kubectl -n inventory-dev get deploy,pods
+          kubectl get namespace inventory-dev --show-labels
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n argocd get application inventory-dev -o yaml || true
+          kubectl get pods -A

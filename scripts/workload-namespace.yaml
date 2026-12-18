@@ -1,0 +1,10 @@
+# A namespace for workloads: Kubernetes' built-in "restricted" Pod Security standard
+# plus this repo's Kyverno policies.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inventory-dev
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    workload-policy: enforce

@@ -1,0 +1,3 @@
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "inventory-api.fullname" . }} 8080:{{ .Values.service.port }}
+  curl localhost:8080/health
